@@ -12,6 +12,8 @@ and a comparison against AvaFrame, the open-source avalanche toolkit. This fork 
 *The Hintertux avalanche (AvaFrame's avaHit release area) on weBIGeo's terrain, played in real time.
 Click for the [video](assets/demo_mpm_hintertux.mp4).*
 
+**Full video on YouTube:** [youtu.be/uh3aq8tXtCI](https://youtu.be/uh3aq8tXtCI)
+
 ![The flow surface and powder of the Hintertux avalanche 26 s after release, with the Avalanche panel](assets/mpm_hintertux.jpg)
 
 **Try it in the browser:** [emanum.github.io/webigeo/wasm_mt_lto/webgpu_app.html](https://emanum.github.io/webigeo/wasm_mt_lto/webgpu_app.html)
