@@ -502,8 +502,24 @@ public:
          * compute pass (exponential average). 0 until measured, and stays 0 on devices
          * without timestamp-query. Drives the adaptive pacing in the avalanche panel. */
         float gpu_ms_per_substep = 0.0f;
+        /* Real time: share of the frames whose chunk advance_frame() refused because too many
+         * chunks were still in flight (exponential average over about 50 frames). Each refused
+         * frame drops its wall time, so this is what keeps a fast GPU behind real time. */
+        float refused_frame_share = 0.0f;
     };
     const PerfStats& perf_stats() const { return m_perf; }
+
+    /* Real time: at most this many chunks may wait for their work-done callback before
+     * advance_frame() refuses the frame's chunk. Natively the callback arrives about two frames
+     * after the submit; in the browser it goes through the GPU process and the page's event loop
+     * and takes longer, so three would refuse frames although the GPU is idle. */
+#ifdef __EMSCRIPTEN__
+    static constexpr uint32_t DEFAULT_MAX_FRAME_CHUNKS_IN_FLIGHT = 6u;
+#else
+    static constexpr uint32_t DEFAULT_MAX_FRAME_CHUNKS_IN_FLIGHT = 3u;
+#endif
+    uint32_t max_frame_chunks_in_flight() const { return m_max_frame_chunks_in_flight; }
+    void set_max_frame_chunks_in_flight(uint32_t chunks) { m_max_frame_chunks_in_flight = std::clamp(chunks, 1u, 16u); }
 
     /// True when every input is both connected and actually carrying a resource.
     /// Callers driving the solver directly (e.g. rerun() from the UI) must check this:
@@ -659,7 +675,7 @@ private:
     std::unique_ptr<webgpu::raii::RawBuffer<uint32_t>> m_previous_particles; // before the last real-time chunk
     uint64_t m_run_serial = 0; // tells a chunk's callback whether its run is still the current one
     uint32_t m_gpu_chunks_in_flight = 0; // of every run, for the PerFrame throttle
-    static constexpr uint32_t MAX_FRAME_CHUNKS_IN_FLIGHT = 3u;
+    uint32_t m_max_frame_chunks_in_flight = DEFAULT_MAX_FRAME_CHUNKS_IN_FLIGHT;
     /* Set by advance() for the next run only; 0 = from the settings. */
     uint32_t m_advance_substeps = 0;
     uint32_t m_advance_chunks = 0;

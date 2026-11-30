@@ -912,9 +912,12 @@ void MpmSolverNode::advance(uint32_t steps, uint32_t chunks)
 bool MpmSolverNode::advance_frame(uint32_t steps, bool end_run)
 {
     // A GPU that is behind refuses the frame's chunk rather than queue more: the simulation falls
-    // behind instead of the frame rate. A chunk's work-done callback arrives about two frames
-    // after its submission, so two in flight is the steady state of one chunk per frame.
-    if (m_gpu_chunks_in_flight >= MAX_FRAME_CHUNKS_IN_FLIGHT)
+    // behind instead of the frame rate. Natively a chunk's work-done callback arrives about two
+    // frames after its submission, so two in flight is the steady state of one chunk per frame;
+    // the browser delivers it later (see DEFAULT_MAX_FRAME_CHUNKS_IN_FLIGHT).
+    const bool refused = m_gpu_chunks_in_flight >= m_max_frame_chunks_in_flight;
+    m_perf.refused_frame_share += ((refused ? 1.0f : 0.0f) - m_perf.refused_frame_share) * 0.02f;
+    if (refused)
         return false;
     if (!m_frame_run_open) {
         if (is_running() || steps == 0)
@@ -1000,6 +1003,7 @@ void MpmSolverNode::run_impl()
         m_at_rest = false;
         m_energy_line.clear();
         m_perf.runs = 0;
+        m_perf.refused_frame_share = 0.0f;
         m_reset_count++;
         m_particle_view.reset_count = m_reset_count;
 

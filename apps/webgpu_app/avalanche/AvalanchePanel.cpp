@@ -1356,6 +1356,18 @@ void AvalanchePanel::draw_performance(nodes::MpmSolverNode& solver)
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("GPU time per MPM substep (timestamp queries on the solver's own pass), wall time\n"
                           "per run including frame waits, and the solver's own GPU buffers.");
+    if (clock.playing() && clock.settings().mode == SimulationClock::Mode::RealTime) {
+        int in_flight = int(solver.max_frame_chunks_in_flight());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.4f);
+        if (ImGui::SliderInt("##chunks in flight", &in_flight, 1, 12, "%d in flight"))
+            solver.set_max_frame_chunks_in_flight(uint32_t(in_flight));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Chunks that may wait for the GPU before a frame's chunk is refused.\n"
+                              "Natively the GPU's callback arrives about two frames later, in the browser later still,\n"
+                              "so too few refuse frames although the GPU is idle.");
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.0f %% of frames refused", double(perf.refused_frame_share) * 100.0);
+    }
 }
 
 void AvalanchePanel::draw_panel()
