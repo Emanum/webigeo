@@ -76,7 +76,10 @@ alpha  = (T − S_before) / (S_after − S_before)    of the last chunk; 1 witho
 - **Budget.** `budget_steps = budget_ms / best GPU ms per step since the reset`, fractional and
   carried between frames (a credit of at most budget + 1 steps), so 3.5 steps per frame is not
   rounded down to 3. Why the *best*, not the average: see the measurements. Real overload shows
-  as backpressure: `advance_frame()` refuses while three chunks are in flight.
+  as backpressure: `advance_frame()` refuses while `max_frame_chunks_in_flight()` chunks wait
+  for their work-done callback, 3 natively and 6 in the browser, where the callback arrives
+  later (measurements in [09-performance-analysis.md §5.1](09-performance-analysis.md)). The
+  panel shows the limit as a slider and the share of refused frames.
 - **Behind.** Measured speed over 1 s windows; "behind" below 90 % of the target, cleared above
   95 % (it flickered without the hysteresis).
 - **Resync.** When something other than the clock's own chunks moved the simulation (the first

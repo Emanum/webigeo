@@ -22,8 +22,14 @@ avalanche in real time, so the ceiling is headroom, not the playback speed.
 
 - **Where the time goes:** P2G and G2P, about 45 % each; the sort and the grid update are
   under 5 % each (§3.1).
-- **The material model barely matters:** Stomakhin, Drucker–Prager and Cohesive Cam Clay cost
-  within 4 % of each other (§3.2).
+- **The material model barely matters per substep:** Stomakhin, Drucker–Prager and Cohesive
+  Cam Clay cost within 4 % of each other (§3.2). The material *parameters* do: the stiff Li
+  presets (E = 3 MPa) need a time step (dt) of 0.005 s instead of 0.02 s, so four times the
+  substeps per simulated second, whatever the model (§3.3, §3.4).
+- **In the app the rendering shares the GPU:** the same run measures 1.5–3.7 ms per substep
+  depending on what the camera shows, about 6–14× the benchmark (§3.4).
+- **Chunks in flight:** the browser delivers the GPU's callbacks later than native code; with
+  6 instead of 3 chunks in flight the share of refused frames went from 36 % to 0 % (§5.1).
 - **Memory:** 69 MiB at Medium, 100 MiB at High, well inside any device that runs weBIGeo
   (§4).
 - **No leaks:** solver memory is constant over a 15-minute run, process memory does not grow
@@ -115,7 +121,9 @@ dated files are in [10-benchmark-results.md](10-benchmark-results.md).
 | Cohesive Cam Clay | 12.49 ms | 5.59 / 0.51 / 5.96 |
 
 The return mappings differ in cost (Cam Clay's sinh hardening and three-case projection is the
-most expensive), but next to the transfers that hardly shows.
+most expensive), but next to the transfers that hardly shows. In the app the difference is
+below the noise (§3.4): Cam Clay and Stomakhin at the same dt and camera measured 2.2–3.3 and
+2.4–3.5 ms per substep.
 
 ### 3.3 Time step
 
@@ -146,6 +154,31 @@ The app was measured with the kernels before the sorted P2G (Breite Ries, Medium
 benchmark's: the flow on real terrain spreads over more tiles than the slab on the analytic
 slope, and the terrain is rendered at the same time. The sorted P2G halves the benchmark's
 GPU time per substep at this configuration.
+
+**Web build, 2026-12-01** (local `wasm_mt` release build in the Claude desktop app's browser
+pane, Chrome 156, Apple M5; Hintertux, Medium, Smooth pacing, flow surface and powder on, 6
+chunks in flight, §5.1). The panel's GPU time per substep, read every few seconds:
+
+| Material, time step (dt) | Camera | GPU per substep | Speed |
+|---|---|---|---|
+| Cam Clay, Li II (E = 3 MPa), 0.005 s | close on the flow | 2.2–3.3 ms | 0.69–0.76× |
+| Stomakhin with Li II's stiffness, 0.005 s | same camera | 2.4–3.5 ms | 0.64–0.80× |
+| Cam Clay, Li II, 0.005 s | zoomed out | 1.5 ms | 0.84× |
+| Cam Clay, Li II, 0.005 s | avalanche out of view | 1.9–2.1 ms | 0.93–1.00× |
+| Stomakhin preset, 0.02 s | close on the flow | 2.4–2.8 ms | 0.99–1.00× |
+
+- **The material model does not show.** Swapping Cam Clay for Stomakhin at the same dt and
+  camera changes nothing beyond the ±20 % the reading moves by within one run.
+- **The time step does.** The Li presets' stiffness pulls dt to 0.005 s (§3.3): 200 substeps
+  per simulated second instead of 50. At ~3 ms each that is ~0.6 s of GPU per second, while
+  Smooth pacing gives the solver ~6 ms per frame, about 0.36 s per second. The panel then
+  reports "behind", and Balanced or Fast pacing, or a lower Detail, catches up.
+- **The rendering shares the GPU.** For one simulation the reading moves between 1.5 and 3.7 ms
+  with the camera alone, and with the avalanche out of view the same run reaches real time.
+  The timestamps bracket the solver's own compute pass, so they should not include the
+  frame's render passes. On the M5 they do grow with the rendered flow, presumably because the
+  GPU runs the frame's work alongside the pass; this has not been isolated. The benchmark
+  (no rendering) remains the reference for the solver's own cost.
 
 ### 3.5 The raw grid view
 
@@ -205,6 +238,32 @@ are asynchronous maps of the 84-byte diagnostics and the timestamps. The content
 GPU's single queue, which WebGPU exposes as one queue per device: a frame's render commands
 execute after the solver chunks submitted before them. The pacing bounds that to one chunk per
 frame.
+
+### 5.1 Chunks in flight
+
+In real time, `advance_frame()` refuses the frame's chunk while
+`max_frame_chunks_in_flight()` chunks still wait for their work-done callback, 3 natively
+and 6 in the browser (`MpmSolverNode::DEFAULT_MAX_FRAME_CHUNKS_IN_FLIGHT`). The clock drops a
+refused frame's wall time, so the simulation falls behind instead of the frame rate. This is due
+to the callback's latency, not the GPU's: natively it arrives about two frames after the submit,
+so two chunks are in flight; in the browser it passes through Chrome's GPU process and the
+page's event loop and arrives later, so a limit of 3 refuses frames although the GPU has
+finished the chunks long before.
+
+The panel shows the limit as a slider and the share of refused frames, under the GPU line,
+while the map plays in real time. Measured in the web build (as in §3.4, Hintertux, Stomakhin
+preset, dt 0.02 s, same camera):
+
+| Chunks in flight | Frames refused | Speed | Wall time per run |
+|---|---|---|---|
+| 3 (the limit before 2026-12-01) | 36 % | 0.91× | 250 ms |
+| 6 | 0 % | 0.99–1.00× | 183 ms |
+
+Builds before this change (the `v1.0` tag among them) have 3; in such a build Gallreide with
+Li I (dt 0.005 s) played at 0.79–0.87× with a budget for about 7 substeps per frame. A higher limit costs nothing while the GPU keeps up. When it
+really is behind, more chunks queue before the throttle acts, at most about 6 × the pacing
+budget (36 ms at Smooth) of latency instead of 18 ms. Whether 4 or 5 is enough in the browser
+has not been measured.
 
 Running the solver "in another thread" does not help on the CPU side, since encoding is not the
 cost. A second WebGPU device on a worker would let the driver overlap solver and frame, but

@@ -13,6 +13,41 @@ capture of the terminal.
 
 ---
 
+## 2026-11-30 / 12-01 — Why the web build plays slower than real time
+
+### 1. Refused frames in the browser (fixed on `main`, `3830c727`)
+
+**Symptom.** In the web build the map played at 0.79–0.91× real time with a GPU budget left
+over (panel: "behind").
+
+**Cause.** `MpmSolverNode::advance_frame()` refused the frame's chunk while three chunks waited
+for their work-done callback, and the clock drops a refused frame's wall time. Natively the
+callback arrives ~2 frames after the submit; in Chrome later, so the limit was hit with an
+idle GPU.
+
+**Change.** The limit is a member, default 3 natively and 6 under `__EMSCRIPTEN__`, with a
+panel slider and a "% of frames refused" readout (exponential average).
+
+**Verified** (local `wasm_mt` release build, browser pane, Hintertux, Stomakhin, dt 0.02,
+same camera): 3 in flight → 36 % refused, 0.91×, 250 ms/run; 6 → 0 %, 0.99–1.00×, 183 ms/run.
+Native build compiles; native behaviour unchanged (still 3), not re-measured. CI and the
+Pages deploy of `3830c727` passed. **Not measured:** whether 4 or 5 suffice.
+
+### 2. "Changing the model made it slower" — it is the time step, not the model
+
+Same camera, dt 0.005 s: Cam Clay (Li II) 2.2–3.3 ms/substep, 0.69–0.76×; Stomakhin with the
+same stiffness 2.4–3.5 ms, 0.64–0.80× — no difference beyond the ±20 % noise within a run.
+The Li presets' E = 3 MPa pulls dt from 0.02 to 0.005 s (CFL), i.e. 4× the substeps. The
+reading also moves 1.5–3.7 ms with the camera alone (avalanche out of view: same run at
+0.93–1.00×), so the rendering competes for the GPU; the mechanism is assumed, not isolated.
+
+**Report** (Notion): Performance now says the table is from the benchmark without rendering,
+that the model changes the cost *per substep* by < 4 %, and that the stiff Li presets need a
+time step (dt) of 0.005 s, four times the substeps. Docs: `09-performance-analysis.md` §1,
+§3.2, §3.4, §5.1; `13-simulation-driver.md` (budget/backpressure).
+
+---
+
 ## 2026-11-14 — Upstream preparation, PR #2, iOS cleanup, before the freeze
 
 ### 1. Upstream merge: target, branches, plan
