@@ -1,0 +1,148 @@
+name: Windows Release
+
+# Builds the native Windows release of webgpu_app for a tag or branch and uploads it as a zip
+# (artifact of the run). Started by hand: Actions -> Windows Release -> Run workflow.
+# Same toolchain as windows.yml (MSVC 2022, Qt from ci-versions.env), but Release and without
+# the unit tests. The zip holds webgpu_app.exe with every DLL it needs; it is not code signed,
+# so Windows SmartScreen warns on the first start.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or branch to build, e.g. v1.1
+        required: true
+        type: string
+
+concurrency:
+  group: windows-release-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+        run:
+            shell: 'powershell'
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ inputs.ref }}
+        submodules: 'true'
+
+    - name: Load CI versions
+      run: |
+        Get-Content .github/ci-versions.env | Add-Content $env:GITHUB_ENV
+
+    - name: Set sccache config and the package name
+      run: |
+        "SCCACHE_VERSION=v0.16.0" | Add-Content $env:GITHUB_ENV
+        "ALP_CACHE_CONFIG=windows_msvc2022_Release" | Add-Content $env:GITHUB_ENV
+        "ALP_CACHE_TOOLCHAIN=msvc2022-qt-$env:QT_VERSION-sccache-v0.16.0" | Add-Content $env:GITHUB_ENV
+        "SCCACHE_DIR=${{ github.workspace }}\.sccache" | Add-Content $env:GITHUB_ENV
+        "SCCACHE_CACHE_SIZE=500M" | Add-Content $env:GITHUB_ENV
+        $name = "weBIGeo-Avalanche-" + ("${{ inputs.ref }}" -replace '[^A-Za-z0-9.\-]', '-') + "-windows-x64"
+        "PACKAGE_NAME=$name" | Add-Content $env:GITHUB_ENV
+
+    - name: Cache sccache
+      uses: actions/cache@v6
+      with:
+        path: ${{ github.workspace }}\.sccache
+        key: sccache-${{ runner.os }}-${{ env.ALP_CACHE_CONFIG }}-${{ env.ALP_CACHE_TOOLCHAIN }}-v1-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          sccache-${{ runner.os }}-${{ env.ALP_CACHE_CONFIG }}-${{ env.ALP_CACHE_TOOLCHAIN }}-v1-
+
+    - name: Make sure MSVC is found when Ninja generator is in use
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Install tools
+      run: choco install ninja
+
+    - name: Install sccache
+      run: |
+        $Archive = "sccache-$env:SCCACHE_VERSION-x86_64-pc-windows-msvc.zip"
+        $Url = "https://github.com/mozilla/sccache/releases/download/$env:SCCACHE_VERSION/$Archive"
+        Invoke-WebRequest -Uri $Url -OutFile $Archive
+        Expand-Archive -Path $Archive -DestinationPath sccache-download
+        New-Item -ItemType Directory -Force -Path sccache-bin | Out-Null
+        $SccacheExe = Get-ChildItem -Path sccache-download -Filter sccache.exe -Recurse | Select-Object -First 1
+        Copy-Item $SccacheExe.FullName sccache-bin\sccache.exe
+        "${{ github.workspace }}\sccache-bin" | Add-Content $env:GITHUB_PATH
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        version: ${{ env.QT_VERSION }}
+        host: windows
+        target: 'desktop'
+        arch: 'win64_msvc2022_64'
+        dir: '${{github.workspace}}/qt'
+        install-deps: 'true'
+        modules: ${{ env.QT_MODULES }}
+        cache: true
+        aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@bbfb1f7c0590b9eb3fa91356e75bb64fb15d3643'
+
+    - name: Configure
+      env:
+        CMAKE_PREFIX_PATH: ${{env.QT_ROOT_DIR}}/lib/cmake
+      run: >
+        cmake -G Ninja
+        -DCMAKE_BUILD_TYPE=Release
+        -DALP_ENABLE_POSITIONING=false
+        -DALP_ENABLE_ASSERTS=OFF
+        -DALP_BUILD_WEBGPU_APP=ON
+        -DALP_BUILD_UNITTESTS=OFF
+        -DALP_BUILD_ALPINEAPP=OFF
+        -DCMAKE_C_COMPILER_LAUNCHER=sccache
+        -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+        -B ./build
+
+    - name: Build
+      run: |
+        sccache --start-server
+        cmake --build ./build --config Release --target webgpu_app
+        sccache --show-stats
+
+    - name: Install into the package folder
+      run: |
+        cmake --install ./build --config Release --prefix "package/$env:PACKAGE_NAME"
+        # install() covers the exe, SDL2, Dawn's DXC and Qt (windeployqt). Other DLLs built by
+        # the project land next to the built exe; copy any that install() did not.
+        $exe = Get-ChildItem -Path ./build -Filter webgpu_app.exe -Recurse | Select-Object -First 1
+        Get-ChildItem -Path $exe.DirectoryName -Filter *.dll | ForEach-Object {
+          $target = "package/$env:PACKAGE_NAME/$($_.Name)"
+          if (-not (Test-Path $target)) { Copy-Item $_.FullName $target; Write-Host "added $($_.Name)" }
+        }
+        # The MSVC runtime is on the build machine but not on every PC: ship it app-local.
+        $crt = Get-ChildItem -Path "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
+        if (-not $crt) { Write-Error "MSVC runtime not found under $env:VCToolsRedistDir"; exit 1 }
+        Get-ChildItem -Path $crt.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName "package/$env:PACKAGE_NAME/" -Force; Write-Host "runtime $($_.Name)" }
+
+    - name: Check that every DLL the exe needs is in the package
+      run: |
+        $dir = "package/$env:PACKAGE_NAME"
+        $deps = dumpbin /dependents "$dir/webgpu_app.exe" | Select-String '^\s+\S+\.dll$' | ForEach-Object { $_.Line.Trim() }
+        $missing = @()
+        foreach ($dll in $deps) {
+          if (Test-Path "$dir/$dll") { continue }
+          # The MSVC runtime must be in the package, the rest of System32 is part of Windows.
+          $isRuntime = $dll -match '^(vcruntime|msvcp|concrt|vccorlib)'
+          if (-not $isRuntime -and (Test-Path "$env:SystemRoot/System32/$dll")) { continue }
+          if ($dll -like 'api-ms-win-*' -or $dll -like 'ext-ms-*') { continue }
+          $missing += $dll
+        }
+        Write-Host "Dependencies: $($deps -join ', ')"
+        if ($missing.Count -gt 0) { Write-Error "Missing from the package: $($missing -join ', ')"; exit 1 }
+        Get-ChildItem -Path $dir -Recurse | Measure-Object -Property Length -Sum | ForEach-Object { Write-Host ("Package: {0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB)) }
+
+    - name: Upload the package
+      uses: actions/upload-artifact@v5
+      with:
+        name: ${{ env.PACKAGE_NAME }}
+        path: package/${{ env.PACKAGE_NAME }}
+        if-no-files-found: error
