@@ -122,6 +122,12 @@ jobs:
         $crt = Get-ChildItem -Path "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
         if (-not $crt) { Write-Error "MSVC runtime not found under $env:VCToolsRedistDir"; exit 1 }
         Get-ChildItem -Path $crt.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName "package/$env:PACKAGE_NAME/" -Force; Write-Host "runtime $($_.Name)" }
+        # Not needed to run the app: ktx's developer files (its install() rules run too), the
+        # runtime installer (the runtime is app-local above) and Qt's software OpenGL.
+        foreach ($extra in @('include', 'lib', 'vc_redist.x64.exe', 'opengl32sw.dll')) {
+          $path = "package/$env:PACKAGE_NAME/$extra"
+          if (Test-Path $path) { Remove-Item $path -Recurse -Force; Write-Host "removed $extra" }
+        }
 
     - name: Check that every DLL the exe needs is in the package
       run: |
